@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build API
+        run: docker build -t finflow-api ./services/api
+
+      - name: Run tests
+        run: docker run finflow-api npm test
+
+      - name: OWASP Dependency Check
+        uses: dependency-check/Dependency-Check_Action@main
+        with:
+          path: './services/api'
+          format: 'HTML'
+
+      - name: Push to ECR
+        if: github.ref == 'refs/heads/main'
+        run: |
+          aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin 123456789.dkr.ecr.eu-west-1.amazonaws.com
+          docker tag finflow-api:latest 123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-api:latest
+          docker push 123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-api:latest
+
+  build-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Worker
+        run: docker build -t finflow-worker ./services/worker
+
+      - name: Run tests
+        run: docker run finflow-worker python -m pytest
+
+      - name: Push to ECR
+        if: github.ref == 'refs/heads/main'
+        run: |
+          aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin 123456789.dkr.ecr.eu-west-1.amazonaws.com
+          docker tag finflow-worker:latest 123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-worker:latest
+          docker push 123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-worker:latest
+
