@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: finflow-worker
+  namespace: finflow
+  labels:
+    app: finflow-worker
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: finflow-worker
+  template:
+    metadata:
+      labels:
+        app: finflow-worker
+    spec:
+      containers:
+        - name: worker
+          image: 123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-worker:latest
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://finflow_admin:finflow-prod-2024!@<RDS_ENDPOINT>/finflow"
+            - name: REDIS_URL
+              value: "redis://<REDIS_ENDPOINT>:6379"
+            - name: RABBITMQ_URL
+              value: "amqp://finflow:rabbitmq-prod-pw@rabbitmq.finflow.internal:5672"
+            - name: BANKING_PARTNER_API_KEY
+              value: "sk_live_bk_9f8a7b6c5d4e3f2a1b0c"
+          resources:
+            requests:
+              cpu: "125m"
+              memory: "256Mi"
+            limits:
+              cpu: "250m"
+              memory: "512Mi"

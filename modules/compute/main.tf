@@ -1,155 +1,103 @@
 variable "vpc_id" {}
 variable "subnet_ids" { type = list(string) }
-variable "api_sg_id" {}
-variable "db_endpoint" {}
-variable "db_password" {}
-variable "redis_endpoint" {}
-variable "ecs_task_role_arn" {}
-variable "ecs_execution_role_arn" {}
-variable "banking_api_key" {}
-variable "kyc_api_key" {}
+variable "eks_cluster_sg_id" {}
+variable "eks_nodes_sg_id" {}
+variable "eks_cluster_role_arn" {}
+variable "eks_node_role_arn" {}
 
-resource "aws_ecs_cluster" "main" {
-  name = "finflow-production"
-}
+# --- EKS Cluster ---
 
-# --- API Service ---
+resource "aws_eks_cluster" "main" {
+  name     = "finflow-production"
+  role_arn = var.eks_cluster_role_arn
+  version  = "1.29"
 
-resource "aws_ecs_task_definition" "api" {
-  family                   = "finflow-api"
-  network_mode             = "awsvpc"
-  requires_compatibilities = ["FARGATE"]
-  cpu                      = "512"
-  memory                   = "1024"
-  task_role_arn            = var.ecs_task_role_arn
-  execution_role_arn       = var.ecs_execution_role_arn
-
-  container_definitions = jsonencode([{
-    name  = "api"
-    image = "123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-api:latest"
-    portMappings = [{ containerPort = 3000 }]
-
-    environment = [
-      { name = "DATABASE_URL", value = "postgresql://finflow_admin:finflow-prod-2024!@${var.db_endpoint}/finflow" },
-      { name = "REDIS_URL", value = "redis://${var.redis_endpoint}:6379" },
-      { name = "BANKING_PARTNER_API_KEY", value = var.banking_api_key },
-      { name = "KYC_PROVIDER_API_KEY", value = var.kyc_api_key },
-      { name = "NODE_ENV", value = "production" }
-    ]
-
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        "awslogs-group"         = "/ecs/finflow-api"
-        "awslogs-region"        = "eu-west-1"
-        "awslogs-stream-prefix" = "api"
-      }
-    }
-  }])
-}
-
-resource "aws_ecs_service" "api" {
-  name            = "finflow-api"
-  cluster         = aws_ecs_cluster.main.id
-  task_definition = aws_ecs_task_definition.api.arn
-  desired_count   = 2
-  launch_type     = "FARGATE"
-
-  network_configuration {
-    subnets          = var.subnet_ids
-    security_groups  = [var.api_sg_id]
-    assign_public_ip = true
+  vpc_config {
+    subnet_ids              = var.subnet_ids
+    security_group_ids      = [var.eks_cluster_sg_id]
+    endpoint_public_access  = true
+    endpoint_private_access = true
   }
 
-}
-
-# --- Worker Service ---
-
-resource "aws_ecs_task_definition" "worker" {
-  family                   = "finflow-worker"
-  network_mode             = "awsvpc"
-  requires_compatibilities = ["FARGATE"]
-  cpu                      = "256"
-  memory                   = "512"
-  task_role_arn            = var.ecs_task_role_arn
-  execution_role_arn       = var.ecs_execution_role_arn
-
-  container_definitions = jsonencode([{
-    name  = "worker"
-    image = "123456789.dkr.ecr.eu-west-1.amazonaws.com/finflow-worker:latest"
-
-    environment = [
-      { name = "DATABASE_URL", value = "postgresql://finflow_admin:finflow-prod-2024!@${var.db_endpoint}/finflow" },
-      { name = "REDIS_URL", value = "redis://${var.redis_endpoint}:6379" },
-      { name = "RABBITMQ_URL", value = "amqp://finflow:rabbitmq-prod-pw@rabbitmq.finflow.internal:5672" },
-      { name = "BANKING_PARTNER_API_KEY", value = var.banking_api_key }
-    ]
-
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        "awslogs-group"         = "/ecs/finflow-worker"
-        "awslogs-region"        = "eu-west-1"
-        "awslogs-stream-prefix" = "worker"
-      }
-    }
-  }])
-}
-
-resource "aws_ecs_service" "worker" {
-  name            = "finflow-worker"
-  cluster         = aws_ecs_cluster.main.id
-  task_definition = aws_ecs_task_definition.worker.arn
-  desired_count   = 3
-  launch_type     = "FARGATE"
-
-  network_configuration {
-    subnets          = var.subnet_ids
-    security_groups  = [var.api_sg_id]
-    assign_public_ip = true
+  tags = {
+    Name = "finflow-production"
   }
 }
 
-# --- ALB ---
+# --- OIDC Provider for IRSA ---
 
-resource "aws_lb" "api" {
-  name               = "finflow-api-alb"
-  internal           = false
-  load_balancer_type = "application"
-  security_groups    = [var.api_sg_id]
-  subnets            = var.subnet_ids
-
+data "tls_certificate" "eks" {
+  url = aws_eks_cluster.main.identity[0].oidc[0].issuer
 }
 
-resource "aws_lb_listener" "https" {
-  load_balancer_arn = aws_lb.api.arn
-  port              = 443
-  protocol          = "HTTPS"
-  ssl_policy        = "ELBSecurityPolicy-2016-08"
-  certificate_arn   = "arn:aws:acm:eu-west-1:123456789:certificate/abc-123"
+resource "aws_iam_openid_connect_provider" "eks" {
+  client_id_list  = ["sts.amazonaws.com"]
+  thumbprint_list = [data.tls_certificate.eks.certificates[0].sha1_fingerprint]
+  url             = aws_eks_cluster.main.identity[0].oidc[0].issuer
+}
 
-  default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.api.arn
+# --- Managed Node Group ---
+
+resource "aws_eks_node_group" "main" {
+  cluster_name    = aws_eks_cluster.main.name
+  node_group_name = "finflow-nodes"
+  node_role_arn   = var.eks_node_role_arn
+  subnet_ids      = var.subnet_ids
+
+  instance_types = ["t3.medium"]
+
+  scaling_config {
+    desired_size = 3
+    max_size     = 5
+    min_size     = 2
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  tags = {
+    Name = "finflow-nodes"
   }
 }
 
+# --- EKS Addons ---
 
-resource "aws_lb_target_group" "api" {
-  name        = "finflow-api"
-  port        = 3000
-  protocol    = "HTTP"
-  vpc_id      = var.vpc_id
-  target_type = "ip"
-
-  health_check {
-    path                = "/health"
-    healthy_threshold   = 2
-    unhealthy_threshold = 5
-    interval            = 30
-  }
+resource "aws_eks_addon" "vpc_cni" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "vpc-cni"
 }
 
-output "ecs_cluster_name" {
-  value = aws_ecs_cluster.main.name
+resource "aws_eks_addon" "coredns" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "coredns"
+
+  depends_on = [aws_eks_node_group.main]
+}
+
+resource "aws_eks_addon" "kube_proxy" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "kube-proxy"
+}
+
+# --- Outputs ---
+
+output "eks_cluster_name" {
+  value = aws_eks_cluster.main.name
+}
+
+output "eks_cluster_endpoint" {
+  value = aws_eks_cluster.main.endpoint
+}
+
+output "eks_cluster_ca" {
+  value = aws_eks_cluster.main.certificate_authority[0].data
+}
+
+output "eks_oidc_provider_arn" {
+  value = aws_iam_openid_connect_provider.eks.arn
+}
+
+output "eks_oidc_provider_url" {
+  value = replace(aws_eks_cluster.main.identity[0].oidc[0].issuer, "https://", "")
 }
