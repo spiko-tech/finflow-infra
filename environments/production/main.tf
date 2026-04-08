@@ -6,6 +6,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
+    }
   }
 
   backend "s3" {
@@ -27,6 +31,9 @@ module "networking" {
 
 module "iam" {
   source = "../../modules/iam"
+
+  eks_oidc_provider_arn = module.compute.eks_oidc_provider_arn
+  eks_oidc_provider_url = module.compute.eks_oidc_provider_url
 }
 
 module "data" {
@@ -37,20 +44,16 @@ module "data" {
 }
 
 module "compute" {
-  source              = "../../modules/compute"
-  vpc_id              = module.networking.vpc_id
-  subnet_ids          = module.networking.public_subnet_ids
-  api_sg_id           = module.networking.api_sg_id
-  db_endpoint         = module.data.db_endpoint
-  db_password         = var.db_password
-  redis_endpoint      = module.data.redis_endpoint
-  ecs_task_role_arn   = module.iam.ecs_task_role_arn
-  ecs_execution_role_arn = module.iam.ecs_execution_role_arn
-  banking_api_key     = var.banking_api_key
-  kyc_api_key         = var.kyc_api_key
+  source               = "../../modules/compute"
+  vpc_id               = module.networking.vpc_id
+  subnet_ids           = module.networking.public_subnet_ids
+  eks_cluster_sg_id    = module.networking.eks_cluster_sg_id
+  eks_nodes_sg_id      = module.networking.eks_nodes_sg_id
+  eks_cluster_role_arn = module.iam.eks_cluster_role_arn
+  eks_node_role_arn    = module.iam.eks_node_role_arn
 }
 
 module "monitoring" {
   source      = "../../modules/monitoring"
-  ecs_cluster = module.compute.ecs_cluster_name
+  eks_cluster = module.compute.eks_cluster_name
 }
